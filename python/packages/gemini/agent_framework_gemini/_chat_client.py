@@ -1102,13 +1102,13 @@ class RawGeminiChatClient(
                 made available via ``ChatResponse.value``.
 
         Returns:
-            A ``ChatResponse`` with parsed messages, usage details, finish reason, and model ID.
+            A ``ChatResponse`` with the response ID, parsed messages, usage details, finish reason, and model ID.
         """
         candidate = response.candidates[0] if response.candidates else None
         parts: list[types.Part] = (candidate.content.parts or []) if candidate and candidate.content else []
         contents = self._parse_parts(parts)
         return ChatResponse(
-            response_id=None,
+            response_id=response.response_id,
             messages=[Message(role="assistant", contents=contents, raw_representation=candidate)],
             usage_details=self._parse_usage(response.usage_metadata),
             model=response.model_version or model or self.model,
@@ -1128,7 +1128,7 @@ class RawGeminiChatClient(
                 server reported in this stream, or the model resolved for this request.
 
         Returns:
-            An assistant ``ChatResponseUpdate`` with parsed contents, finish reason, and model ID.
+            An assistant ``ChatResponseUpdate`` with the response ID, parsed contents, finish reason, and model ID.
         """
         candidate = chunk.candidates[0] if chunk.candidates else None
         parts: list[types.Part] = (candidate.content.parts or []) if candidate and candidate.content else []
@@ -1142,6 +1142,7 @@ class RawGeminiChatClient(
 
         return ChatResponseUpdate(
             role="assistant",
+            response_id=chunk.response_id,
             contents=contents,
             model=chunk.model_version or model,
             finish_reason=finish_reason,

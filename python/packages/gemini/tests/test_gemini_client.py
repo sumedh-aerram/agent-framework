@@ -208,6 +208,7 @@ def _make_response(
     else:
         candidate.finish_reason = None
 
+    response.response_id = None
     response.candidates = [candidate]
     response.finish_reason = finish_reason
     response.model_version = model_version
@@ -678,6 +679,76 @@ async def test_get_response_streaming_keeps_model_version_seen_earlier() -> None
 
     assert [update.model for update in updates] == ["gemini-2.5-pro-002", "gemini-2.5-pro-002"]
     assert final.model == "gemini-2.5-pro-002"
+
+
+def _make_sdk_response(
+    text: str, *, response_id: str | None, finish_reason: types.FinishReason | None = types.FinishReason.STOP
+) -> types.GenerateContentResponse:
+    """Build a real SDK response, so fields the adapter does not read keep their SDK defaults."""
+    return types.GenerateContentResponse(
+        response_id=response_id,
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=[types.Part(text=text)]),
+                finish_reason=finish_reason,
+            )
+        ],
+    )
+
+
+async def test_get_response_preserves_response_id() -> None:
+    """Populates ChatResponse.response_id from the response_id field in the API response."""
+    client, mock = _make_gemini_client()
+    mock.aio.models.generate_content = AsyncMock(
+        return_value=_make_sdk_response("Hello", response_id="gemini-response-123")
+    )
+
+    response = await client.get_response(messages=[Message(role="user", contents=[Content.from_text("Hi")])])
+
+    assert response.text == "Hello"
+    assert response.response_id == "gemini-response-123"
+
+
+async def test_get_response_streaming_preserves_response_id() -> None:
+    """Each streamed update and the aggregated final response carry the response_id from the chunks."""
+    client, mock = _make_gemini_client()
+    chunks = [
+        _make_sdk_response("Hel", response_id="gemini-response-123", finish_reason=None),
+        _make_sdk_response("lo", response_id="gemini-response-123"),
+    ]
+    mock.aio.models.generate_content_stream = AsyncMock(return_value=_async_iter(chunks))
+
+    stream = client.get_response(
+        messages=[Message(role="user", contents=[Content.from_text("Hi")])],
+        stream=True,
+    )
+    updates = [update async for update in stream]
+    final = await stream.get_final_response()
+
+    assert [update.response_id for update in updates] == ["gemini-response-123", "gemini-response-123"]
+    assert final.text == "Hello"
+    assert final.response_id == "gemini-response-123"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_get_response_leaves_response_id_unset_when_absent(stream: bool) -> None:
+    """Leaves response_id as None on both paths when the API response omits it."""
+    client, mock = _make_gemini_client()
+    raw = _make_sdk_response("Hello", response_id=None)
+    mock.aio.models.generate_content = AsyncMock(return_value=raw)
+    mock.aio.models.generate_content_stream = AsyncMock(return_value=_async_iter([raw]))
+    messages = [Message(role="user", contents=[Content.from_text("Hi")])]
+
+    if stream:
+        response_stream = client.get_response(messages=messages, stream=True)
+        updates = [update async for update in response_stream]
+        response = await response_stream.get_final_response()
+        assert [update.response_id for update in updates] == [None]
+    else:
+        response = await client.get_response(messages=messages)
+
+    assert response.text == "Hello"
+    assert response.response_id is None
 
 
 async def test_get_response_uses_model_from_options() -> None:
