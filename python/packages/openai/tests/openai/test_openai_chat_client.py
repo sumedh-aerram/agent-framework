@@ -63,11 +63,14 @@ from openai.types.responses import (
     ResponseFunctionShellToolCall,
     ResponseFunctionShellToolCallOutput,
     ResponseFunctionToolCall,
+    ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseOutputMessage,
     ResponseOutputTextAnnotationAddedEvent,
     ResponseStreamEvent,
 )
+from openai.types.responses.response import Response as OpenAIResponse
+from openai.types.responses.response_output_item import McpCall
 from openai.types.responses.response_reasoning_item import ResponseReasoningItem, Summary
 from openai.types.responses.response_reasoning_summary_text_delta_event import (
     ResponseReasoningSummaryTextDeltaEvent,
@@ -11777,6 +11780,175 @@ def test_prepare_messages_for_openai_drops_orphan_mcp_server_tool_result() -> No
     assert fco_items == [], f"orphan mcp_server_tool_result must not serialize as function_call_output; got {fco_items}"
     mcp_items = [item for item in result if isinstance(item, dict) and item.get("type") == "mcp_call"]
     assert mcp_items == [], f"orphan mcp_server_tool_result must not synthesize a stand-alone mcp_call; got {mcp_items}"
+
+
+_FAILED_MCP_CALL_ERRORS: list[dict[str, Any]] = [
+    {"type": "http_error", "code": 404, "message": "Not Found"},
+    {"type": "mcp_protocol_error", "code": -32602, "message": "Invalid params"},
+    {"type": "mcp_tool_execution_error", "content": [{"type": "text", "text": "Tool crashed"}]},
+]
+
+
+def _mcp_call_item(*, output: str | None, status: str, error: Any = None) -> dict[str, Any]:
+    return {
+        "type": "mcp_call",
+        "id": "mcp_1",
+        "name": "get_data",
+        "server_label": "srv",
+        "arguments": "{}",
+        "output": output,
+        "status": status,
+        "error": error,
+    }
+
+
+def _parse_mcp_call_item_both_modes(
+    client: OpenAIChatClient, item: dict[str, Any]
+) -> tuple[list[Content], list[Content]]:
+    """Parse one validated mcp_call item through the non-streaming and streaming paths."""
+    response = OpenAIResponse.model_validate({
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1700000000,
+        "model": "test-model",
+        "status": "completed",
+        "output": [item],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    })
+    non_streaming = client._parse_response_from_openai(response, options={}).messages[0].contents
+
+    added = ResponseOutputItemAddedEvent.model_validate({
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "sequence_number": 2,
+        "item": {**item, "output": None, "error": None, "status": "in_progress"},
+    })
+    done = ResponseOutputItemDoneEvent.model_validate({
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "sequence_number": 3,
+        "item": item,
+    })
+    function_call_ids: dict[int, tuple[str, str]] = {}
+    streaming = [
+        content
+        for event in (added, done)
+        for content in client._parse_chunk_from_openai(event, options={}, function_call_ids=function_call_ids).contents
+    ]
+    return list(non_streaming), streaming
+
+
+@pytest.mark.parametrize("error", _FAILED_MCP_CALL_ERRORS, ids=lambda error: error["type"])
+def test_failed_mcp_call_surfaces_error_in_both_modes(error: dict[str, Any]) -> None:
+    """A failed hosted mcp_call (#10319) yields an mcp_server_tool_result carrying the service error."""
+    client = OpenAIChatClient(model="test-model", api_key="test-key")
+
+    non_streaming, streaming = _parse_mcp_call_item_both_modes(
+        client, _mcp_call_item(output=None, status="failed", error=error)
+    )
+
+    assert [content.type for content in non_streaming] == ["mcp_server_tool_call", "mcp_server_tool_result"]
+    result = non_streaming[1]
+    assert result.call_id == "mcp_1"
+    assert result.output is not None
+    assert len(result.output) == 1
+    error_content = result.output[0]
+    assert error_content.type == "error"
+    assert error_content.error_code == error["type"]
+    assert error_content.message == error.get("message", "Tool crashed")
+    assert error_content.error_details is not None
+    assert json.loads(error_content.error_details) == error
+
+    assert [content.to_dict() for content in streaming] == [content.to_dict() for content in non_streaming]
+
+
+def test_failed_mcp_call_surfaces_legacy_string_error_in_both_modes() -> None:
+    """openai 2.x reports `mcp_call.error` as a plain string."""
+    client = OpenAIChatClient(model="test-model", api_key="test-key")
+    # The 3.x model types `error` as an object, so build the 2.x shape without validation.
+    item = McpCall.model_validate(_mcp_call_item(output=None, status="failed")).model_copy(
+        update={"error": "Server unreachable"}
+    )
+    response = OpenAIResponse.model_validate({
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1700000000,
+        "model": "test-model",
+        "status": "completed",
+        "output": [],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    })
+    response.output = [item]
+    done = ResponseOutputItemDoneEvent.model_validate({
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "sequence_number": 3,
+        "item": _mcp_call_item(output=None, status="failed"),
+    })
+    done.item = item
+
+    non_streaming = client._parse_response_from_openai(response, options={}).messages[0].contents
+    streaming = client._parse_chunk_from_openai(done, options={}, function_call_ids={}).contents
+
+    assert non_streaming[1].to_dict() == streaming[0].to_dict()
+    assert streaming[0].output is not None
+    assert [(c.type, c.message, c.error_code) for c in streaming[0].output] == [("error", "Server unreachable", None)]
+
+
+def test_successful_mcp_call_result_unchanged_in_both_modes() -> None:
+    client = OpenAIChatClient(model="test-model", api_key="test-key")
+
+    non_streaming, streaming = _parse_mcp_call_item_both_modes(
+        client, _mcp_call_item(output="42 rows", status="completed")
+    )
+
+    assert [content.to_dict() for content in non_streaming] == [
+        {
+            "type": "mcp_server_tool_call",
+            "call_id": "mcp_1",
+            "arguments": "{}",
+            "tool_name": "get_data",
+            "server_name": "srv",
+            "additional_properties": {},
+        },
+        {
+            "type": "mcp_server_tool_result",
+            "call_id": "mcp_1",
+            "output": [{"type": "text", "text": "42 rows", "additional_properties": {}}],
+            "additional_properties": {},
+        },
+    ]
+    assert [content.to_dict() for content in streaming] == [content.to_dict() for content in non_streaming]
+
+
+@pytest.mark.parametrize("serialize_history", [False, True], ids=["in_memory", "serialized"])
+def test_failed_mcp_call_result_replays_error_text_as_mcp_call_output(serialize_history: bool) -> None:
+    """A failed hosted MCP result sent back in history coalesces onto its mcp_call with readable error text."""
+    client = OpenAIChatClient(model="test-model", api_key="test-key")
+    non_streaming, _ = _parse_mcp_call_item_both_modes(
+        client,
+        _mcp_call_item(output=None, status="failed", error={"type": "http_error", "code": 404, "message": "Not Found"}),
+    )
+    message = Message(role="assistant", contents=non_streaming)
+    if serialize_history:
+        message = Message.from_dict(message.to_dict())
+
+    result = client._prepare_messages_for_openai([message], request_uses_service_side_storage=False)
+
+    assert result == [
+        {
+            "type": "mcp_call",
+            "id": "mcp_1",
+            "server_label": "srv",
+            "name": "get_data",
+            "arguments": "{}",
+            "output": "Error http_error: Not Found",
+        }
+    ]
 
 
 def test_stringify_mcp_output_extracts_text_from_dict_entries() -> None:

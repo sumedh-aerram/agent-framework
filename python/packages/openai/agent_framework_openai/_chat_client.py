@@ -3008,6 +3008,9 @@ class RawOpenAIChatClient(
                 if isinstance(text, str):
                     parts.append(text)
                     continue
+                if isinstance(entry, Content) and entry.type == "error":
+                    parts.append(str(entry))
+                    continue
                 if isinstance(entry, Mapping):
                     mapping_text = cast(Any, entry).get("text")
                     if isinstance(mapping_text, str):
@@ -3016,6 +3019,35 @@ class RawOpenAIChatClient(
                 parts.append(json.dumps(entry, default=str))
             return "".join(parts)
         return json.dumps(output, default=str)
+
+    @staticmethod
+    def _parse_mcp_call_error(error: Any) -> Content | None:
+        """Convert a hosted `mcp_call.error` into error Content for the tool result.
+
+        openai 2.x reports the error as a string; 3.x reports a typed object
+        (`http_error`, `mcp_protocol_error`, `mcp_tool_execution_error`). The
+        error type becomes `error_code` and the full provider error is kept as
+        JSON in `error_details`.
+        """
+        if isinstance(error, str):
+            return Content.from_error(message=error, raw_representation=error) if error else None
+        if isinstance(error, BaseModel):
+            payload: Mapping[str, Any] = error.model_dump(mode="json", exclude_none=True)
+        elif isinstance(error, Mapping):
+            payload = cast(Mapping[str, Any], error)
+        else:
+            return None
+        message = payload.get("message")
+        if not isinstance(message, str) and "content" in payload:
+            # `mcp_tool_execution_error` carries the MCP tool's content instead of a message.
+            message = RawOpenAIChatClient._stringify_mcp_output(payload["content"])
+        error_type = payload.get("type")
+        return Content.from_error(
+            message=message if isinstance(message, str) else None,
+            error_code=error_type if isinstance(error_type, str) else None,
+            error_details=json.dumps(payload, default=str),
+            raw_representation=error,
+        )
 
     @staticmethod
     def _coalesce_pending_mcp_results(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3829,11 +3861,14 @@ class RawOpenAIChatClient(
                             raw_representation=item,
                         )
                     )
-                    if item.output is not None:
+                    mcp_output = [Content.from_text(text=item.output)] if item.output is not None else []
+                    if (mcp_error := self._parse_mcp_call_error(getattr(item, "error", None))) is not None:
+                        mcp_output.append(mcp_error)
+                    if mcp_output:
                         contents.append(
                             Content.from_mcp_server_tool_result(
                                 call_id=call_id,
-                                output=[Content.from_text(text=item.output)],
+                                output=mcp_output,
                                 raw_representation=item,
                             )
                         )
@@ -4559,6 +4594,8 @@ class RawOpenAIChatClient(
                     parsed_output: list[Content] | None = (
                         [Content.from_text(text=output_text)] if isinstance(output_text, str) else None
                     )
+                    if (mcp_error := self._parse_mcp_call_error(getattr(done_item, "error", None))) is not None:
+                        parsed_output = [*(parsed_output or []), mcp_error]
                     contents.append(
                         Content.from_mcp_server_tool_result(
                             call_id=call_id,
