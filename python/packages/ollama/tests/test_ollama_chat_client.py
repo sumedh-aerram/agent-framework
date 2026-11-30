@@ -939,6 +939,40 @@ async def test_cmc_with_invalid_content_type(
         await ollama_client.get_response(messages=chat_history)
 
 
+@patch.object(AsyncClient, "chat", new_callable=AsyncMock)
+async def test_cmc_with_unsupported_role(
+    mock_chat: AsyncMock,
+    ollama_unit_test_env: dict[str, str],
+    chat_history: list[Message],
+) -> None:
+    # Core accepts custom role strings, but Ollama has no mapping for them
+    chat_history.append(Message(contents=["Be concise."], role="developer"))
+    chat_history.append(Message(contents=["hello world"], role="user"))
+
+    ollama_client = OllamaChatClient()
+
+    with pytest.raises(ChatClientInvalidRequestException, match="'developer'"):
+        await ollama_client.get_response(messages=chat_history)
+    mock_chat.assert_not_called()
+
+
+@patch.object(AsyncClient, "chat", new_callable=AsyncMock)
+async def test_cmc_streaming_with_unsupported_role(
+    mock_chat: AsyncMock,
+    ollama_unit_test_env: dict[str, str],
+    chat_history: list[Message],
+) -> None:
+    chat_history.append(Message(contents=["Be concise."], role="developer"))
+    chat_history.append(Message(contents=["hello world"], role="user"))
+
+    ollama_client = OllamaChatClient()
+
+    with pytest.raises(ChatClientInvalidRequestException, match="'developer'"):
+        async for _ in ollama_client.get_response(messages=chat_history, stream=True):
+            pass
+    mock_chat.assert_not_called()
+
+
 @pytest.mark.flaky
 @pytest.mark.integration
 @skip_if_azure_integration_tests_disabled
@@ -1133,6 +1167,20 @@ class TestParallelToolCallUniqueness:
 
         tool_messages = [message for message in prepared if message.role == "tool"]
         assert [(m.content, m.tool_name) for m in tool_messages] == [("sunny", "get_weather"), ("10:00", "get_time")]
+
+    def test_supported_roles_keep_their_ollama_role(self) -> None:
+        """System, user, assistant, and tool messages map to the same Ollama roles."""
+        client = OllamaChatClient(host="http://localhost:12345", model="test-model")
+        messages = [
+            Message(role="system", contents=[Content.from_text("Be concise.")]),
+            Message(role="user", contents=[Content.from_text("weather?")]),
+            Message(role="assistant", contents=[Content.from_function_call(call_id="c1", name="get_weather")]),
+            Message(role="tool", contents=[Content.from_function_result(call_id="c1", result="sunny")]),
+        ]
+
+        prepared = client._prepare_messages_for_ollama(messages)
+
+        assert [message.role for message in prepared] == ["system", "user", "assistant", "tool"]
 
 
 def test_prepare_options_single_stop_string_becomes_list(ollama_unit_test_env: dict[str, str]) -> None:

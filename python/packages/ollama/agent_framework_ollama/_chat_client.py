@@ -521,7 +521,10 @@ class OllamaChatClient(
             "assistant": self._format_assistant_message,
             "tool": self._format_tool_message,
         }
-        return message_converters[message.role](message)
+        converter = message_converters.get(message.role)
+        if converter is None:
+            raise ChatClientInvalidRequestException(f"Ollama does not support message role {message.role!r}.")
+        return converter(message)
 
     def _format_system_message(self, message: Message) -> list[OllamaMessage]:
         return [OllamaMessage(role="system", content=message.text)]
