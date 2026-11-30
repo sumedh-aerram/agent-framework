@@ -323,4 +323,95 @@ public class AgentResponseTests
         Assert.NotNull(update.AdditionalProperties);
         Assert.Equal("value", update.AdditionalProperties!["key"]);
     }
+
+    [Fact]
+    public void ToAgentResponseUpdatesPreservesContinuationToken()
+    {
+        // Arrange
+        ResponseContinuationToken token = ResponseContinuationToken.FromBytes(new byte[] { 1, 2, 3 });
+        AgentResponse response = new(new ChatMessage(ChatRole.Assistant, "partial"))
+        {
+            ContinuationToken = token,
+        };
+
+        // Act
+        AgentResponseUpdate[] updates = response.ToAgentResponseUpdates();
+        AgentResponse roundtripped = updates.ToAgentResponse();
+
+        // Assert
+        AgentResponseUpdate update = Assert.Single(updates);
+        Assert.Equal("partial", update.Text);
+        Assert.Same(token, update.ContinuationToken);
+        Assert.Same(token, roundtripped.ContinuationToken);
+        Assert.Equal("partial", roundtripped.Text);
+    }
+
+    [Fact]
+    public void ToAgentResponseUpdatesWithContinuationTokenOnlyProducesSingleUpdate()
+    {
+        // Arrange
+        ResponseContinuationToken token = ResponseContinuationToken.FromBytes(new byte[] { 1, 2, 3 });
+        AgentResponse response = new()
+        {
+            ContinuationToken = token,
+        };
+
+        // Act
+        AgentResponseUpdate[] updates = response.ToAgentResponseUpdates();
+        AgentResponse roundtripped = updates.ToAgentResponse();
+
+        // Assert
+        AgentResponseUpdate update = Assert.Single(updates);
+        Assert.Empty(update.Contents);
+        Assert.Same(token, update.ContinuationToken);
+        Assert.Same(token, roundtripped.ContinuationToken);
+        Assert.Empty(roundtripped.Text);
+    }
+
+    [Fact]
+    public void ToAgentResponseUpdatesWithoutContinuationTokenProducesUpdatesWithoutToken()
+    {
+        // Arrange
+        AgentResponse response = new(new ChatMessage(ChatRole.Assistant, "Text"))
+        {
+            Usage = new UsageDetails { TotalTokenCount = 100 },
+        };
+
+        // Act
+        AgentResponseUpdate[] updates = response.ToAgentResponseUpdates();
+
+        // Assert
+        Assert.Equal(2, updates.Length);
+        Assert.All(updates, update => Assert.Null(update.ContinuationToken));
+        Assert.Null(updates.ToAgentResponse().ContinuationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ToAgentResponseUpdatesSetsContinuationTokenOnlyOnFinalUpdate(bool includeUsage)
+    {
+        // Arrange
+        ResponseContinuationToken token = ResponseContinuationToken.FromBytes(new byte[] { 1, 2, 3 });
+        AgentResponse response = new(
+        [
+            new ChatMessage(ChatRole.Assistant, "first") { MessageId = "message1" },
+            new ChatMessage(ChatRole.Assistant, "second") { MessageId = "message2" },
+        ])
+        {
+            ContinuationToken = token,
+            Usage = includeUsage ? new UsageDetails { TotalTokenCount = 100 } : null,
+        };
+
+        // Act
+        AgentResponseUpdate[] updates = response.ToAgentResponseUpdates();
+        AgentResponse roundtripped = updates.ToAgentResponse();
+
+        // Assert
+        Assert.Equal(includeUsage ? 3 : 2, updates.Length);
+        Assert.All(updates.Take(updates.Length - 1), update => Assert.Null(update.ContinuationToken));
+        Assert.Same(token, updates[updates.Length - 1].ContinuationToken);
+        Assert.Same(token, roundtripped.ContinuationToken);
+        Assert.Equal(2, roundtripped.Messages.Count);
+    }
 }

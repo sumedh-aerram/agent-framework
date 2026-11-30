@@ -261,9 +261,15 @@ public class AgentResponse
     /// is included as an additional update if present. The order of updates preserves the
     /// original message sequence.
     /// </para>
+    /// <para>
+    /// If <see cref="ContinuationToken"/> is set, it is included on the final update. If the response
+    /// would otherwise produce no updates, a single update carrying only the continuation token is produced.
+    /// </para>
     /// </remarks>
     public AgentResponseUpdate[] ToAgentResponseUpdates()
     {
+        int messageCount = this._messages?.Count ?? 0;
+
         AgentResponseUpdate? extra = null;
         if (this.AdditionalProperties is not null || this.Usage is not null)
         {
@@ -277,8 +283,15 @@ public class AgentResponse
                 extra.Contents.Add(new UsageContent(usage));
             }
         }
+        else if (messageCount == 0 && this.ContinuationToken is not null)
+        {
+            extra = new AgentResponseUpdate
+            {
+                AgentId = this.AgentId,
+                ResponseId = this.ResponseId,
+            };
+        }
 
-        int messageCount = this._messages?.Count ?? 0;
         var updates = new AgentResponseUpdate[messageCount + (extra is not null ? 1 : 0)];
 
         int i;
@@ -304,6 +317,11 @@ public class AgentResponse
         if (extra is not null)
         {
             updates[i] = extra;
+        }
+
+        if (this.ContinuationToken is { } continuationToken)
+        {
+            updates[updates.Length - 1].ContinuationToken = continuationToken;
         }
 
         return updates;

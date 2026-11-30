@@ -299,6 +299,52 @@ public class AgentResponseUpdateExtensionsTests
         Assert.Equal(expected, response.CreatedAt);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToAgentResponseUsesContinuationTokenOfLastUpdateAsync(bool useAsync)
+    {
+        // Arrange
+        ResponseContinuationToken token1 = ResponseContinuationToken.FromBytes(new byte[] { 1 });
+        ResponseContinuationToken token2 = ResponseContinuationToken.FromBytes(new byte[] { 2 });
+        AgentResponseUpdate[] updates =
+        [
+            new(ChatRole.Assistant, "a") { ContinuationToken = token1 },
+            new(null, "b") { ContinuationToken = token2 },
+        ];
+
+        // Act
+        AgentResponse response = useAsync ?
+            await YieldAsync(updates).ToAgentResponseAsync() :
+            updates.ToAgentResponse();
+
+        // Assert
+        Assert.Same(token2, response.ContinuationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToAgentResponseWithCompletedStreamHasNoContinuationTokenAsync(bool useAsync)
+    {
+        // Arrange
+        AgentResponseUpdate[] updates =
+        [
+            new(ChatRole.Assistant, "a") { ContinuationToken = ResponseContinuationToken.FromBytes(new byte[] { 1 }) },
+            new(null, "b") { ContinuationToken = ResponseContinuationToken.FromBytes(new byte[] { 2 }) },
+            new(null, "c"),
+        ];
+
+        // Act
+        AgentResponse response = useAsync ?
+            await YieldAsync(updates).ToAgentResponseAsync() :
+            updates.ToAgentResponse();
+
+        // Assert
+        Assert.Null(response.ContinuationToken);
+        Assert.Equal("abc", response.Text);
+    }
+
     #region AsChatResponse Tests
 
     [Fact]

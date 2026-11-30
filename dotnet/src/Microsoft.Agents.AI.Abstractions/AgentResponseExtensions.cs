@@ -114,6 +114,7 @@ public static class AgentResponseExtensions
     /// <see cref="ChatMessage"/> instances. This includes using <see cref="AgentResponseUpdate.MessageId"/> to determine
     /// message boundaries, as well as coalescing contiguous <see cref="AIContent"/> items where applicable, e.g. multiple
     /// <see cref="TextContent"/> instances in a row may be combined into a single <see cref="TextContent"/>.
+    /// The <see cref="AgentResponse.ContinuationToken"/> of the combined response is taken from the last update.
     /// </remarks>
     public static AgentResponse ToAgentResponse(
         this IEnumerable<AgentResponseUpdate> updates)
@@ -128,6 +129,7 @@ public static class AgentResponseExtensions
         return new AgentResponse(chatResponse)
         {
             AgentId = additionalDetails.AgentId,
+            ContinuationToken = additionalDetails.ContinuationToken,
         };
     }
 
@@ -148,6 +150,7 @@ public static class AgentResponseExtensions
     /// <see cref="ChatMessage"/> instances. This includes using <see cref="AgentResponseUpdate.MessageId"/> to determine
     /// message boundaries, as well as coalescing contiguous <see cref="AIContent"/> items where applicable, e.g. multiple
     /// <see cref="TextContent"/> instances in a row may be combined into a single <see cref="TextContent"/>.
+    /// The <see cref="AgentResponse.ContinuationToken"/> of the combined response is taken from the last update.
     /// </para>
     /// </remarks>
     public static Task<AgentResponse> ToAgentResponseAsync(
@@ -171,6 +174,7 @@ public static class AgentResponseExtensions
             return new AgentResponse(chatResponse)
             {
                 AgentId = additionalDetails.AgentId,
+                ContinuationToken = additionalDetails.ContinuationToken,
             };
         }
     }
@@ -204,10 +208,15 @@ public static class AgentResponseExtensions
         {
             details.AgentId = update.AgentId;
         }
+
+        // Only the latest update's token is relevant: the final update of a completed stream has no token.
+        details.ContinuationToken = update.ContinuationToken;
     }
 
     private sealed class AgentResponseDetails
     {
         public string? AgentId { get; set; }
+
+        public ResponseContinuationToken? ContinuationToken { get; set; }
     }
 }
