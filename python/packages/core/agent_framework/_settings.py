@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from contextlib import suppress
 from typing import Any, Literal, Union, cast, get_args, get_origin, get_type_hints
 
@@ -241,9 +241,6 @@ def _check_override_type(value: Any, field_type: type, field_name: str) -> None:
 
     allowed: tuple[type, ...]
     if origin is Union or origin is type(int | str):
-        # If any arm is a Callable, allow anything callable
-        if any(get_origin(a) is Callable or a is Callable for a in args):
-            return
         resolved: list[type] = []
         for arm in args:
             if arm is type(None):

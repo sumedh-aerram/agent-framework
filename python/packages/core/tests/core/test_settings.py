@@ -686,6 +686,52 @@ class TestOverrideTypeValidation:
 
         assert settings["token_provider"] is token_provider
 
+    def test_callable_union_rejects_incompatible_override(self) -> None:
+        class CallableUnionSettings(TypedDict, total=False):
+            label: str | Callable[[], str]
+
+        with pytest.raises(ValueError, match="Invalid type for setting 'label' from explicit override"):
+            load_settings(CallableUnionSettings, label=42)
+
+    def test_callable_union_accepts_string_and_callable_overrides(self) -> None:
+        class CallableUnionSettings(TypedDict, total=False):
+            label: str | Callable[[], str]
+
+        def label() -> str:
+            return "configured"
+
+        assert load_settings(CallableUnionSettings, label="configured")["label"] == "configured"
+        assert load_settings(CallableUnionSettings, label=label)["label"] is label
+
+    def test_callable_union_with_secretstring_accepts_each_arm(self) -> None:
+        class CallableUnionSettings(TypedDict, total=False):
+            access_token: SecretString | tuple[str, str] | Callable[[], str] | None
+
+        def access_token() -> str:
+            return "token"
+
+        settings = load_settings(CallableUnionSettings, access_token="token")
+        assert isinstance(settings["access_token"], SecretString)
+        assert settings["access_token"] == "token"
+        assert load_settings(CallableUnionSettings, access_token=("user", "pass"))["access_token"] == ("user", "pass")
+        assert load_settings(CallableUnionSettings, access_token=access_token)["access_token"] is access_token
+        with pytest.raises(ValueError, match="Invalid type for setting 'access_token' from explicit override"):
+            load_settings(CallableUnionSettings, access_token=42)
+
+    def test_callable_union_env_and_dotenv_values_resolve_to_strings(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        class CallableUnionSettings(TypedDict, total=False):
+            label: str | Callable[[], str] | None
+
+        monkeypatch.setenv("TEST_APP_LABEL", "from-env")
+        assert load_settings(CallableUnionSettings, env_prefix="TEST_APP_")["label"] == "from-env"
+
+        env_file = tmp_path / ".env"
+        env_file.write_text("TEST_APP_LABEL=from-dotenv\n", encoding="utf-8")
+        settings = load_settings(CallableUnionSettings, env_prefix="TEST_APP_", env_file_path=str(env_file))
+        assert settings["label"] == "from-dotenv"
+
 
 class TestMutuallyExclusive:
     """Test mutually exclusive field validation via tuple entries in required_fields."""
